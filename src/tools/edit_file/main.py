@@ -1,16 +1,19 @@
 from pathlib import Path
-from schema import EditFileParameters, EditFileResponse
+from tools.edit_file.schema import EditFileParameters, EditFileResponse
 import tempfile
 import shutil
+from langchain.tools import tool, ToolRuntime
+from context import AgentContext
 
-SANDBOX_ROOT = Path(__file__).resolve().parent
-RESOLVED_SANDBOX_ROOT = SANDBOX_ROOT.resolve()
+@tool
+def edit_file(params: EditFileParameters,runtime: ToolRuntime[AgentContext]) -> EditFileResponse:
+    """
+    use this tool to edit files. you need to provide a unique substring in the text file and what it will be replaced with
+    """
+    sandbox_root = runtime.context.root_path.resolve()
+    resolved_path = (sandbox_root / params.path).resolve(strict=False)
 
-
-def edit_file(params: EditFileParameters) -> EditFileResponse:
-    resolved_path = (RESOLVED_SANDBOX_ROOT / params.path).resolve(strict=False)
-
-    if not resolved_path.is_relative_to(RESOLVED_SANDBOX_ROOT):
+    if not resolved_path.is_relative_to(sandbox_root):
         raise PermissionError("you do not have permission to edit a file in this path")
 
     if not resolved_path.exists():
@@ -47,12 +50,6 @@ def edit_file(params: EditFileParameters) -> EditFileResponse:
             tmp_path.unlink(missing_ok=True)
 
     return EditFileResponse(
-        path=str(resolved_path.relative_to(RESOLVED_SANDBOX_ROOT)), success=True
+        path=str(resolved_path.relative_to(sandbox_root)), success=True
     )
 
-
-if __name__ == "__main__":
-    edit_file(
-        EditFileParameters(path="test.txt", old_text="Hello", new_text="new text")
-    )
-    print("file edited successfully")

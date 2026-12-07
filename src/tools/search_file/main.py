@@ -3,7 +3,9 @@ from pathlib import Path
 import shutil
 import json
 from collections import defaultdict
-from schema import (
+from langchain.tools import tool, ToolRuntime
+from context import AgentContext
+from tools.search_file.schema import (
     SearchResponse,
     SearchParameters,
     SearchLine,
@@ -11,17 +13,15 @@ from schema import (
     FileSearchResult,
 )
 
-sandbox_root = Path(__file__).resolve().parent
-resolved_sandbox_root = sandbox_root.resolve(strict=True)
-
-
-def resolve_workspace_directory(directory: str) -> Path:
-    return (resolved_sandbox_root / directory).resolve()
+def resolve_workspace_directory(directory: str, sandbox_root: Path) -> Path:
+    sandbox_root = sandbox_root.resolve(strict=True)
+    return (sandbox_root / directory).resolve()
 
 
 def parse_search_results(
-    raw_results: subprocess.CompletedProcess[str],
+    raw_results: subprocess.CompletedProcess[str], sandbox_root: Path
 ) -> SearchResponse:
+    sandbox_root = sandbox_root.resolve(strict=True)
     try:
         return_code = raw_results.returncode
         if return_code == 1:
@@ -61,7 +61,7 @@ def parse_search_results(
                         )
                         file_path = data["path"]["text"]
                         file_search_lines[
-                            Path(file_path).relative_to(resolved_sandbox_root)
+                            Path(file_path).relative_to(sandbox_root)
                         ].append(search_line)
                     case "summary":
                         summary_stats = data["stats"]
@@ -104,26 +104,32 @@ def parse_search_results(
         )
 
 
-def validate_search_parameters(params: SearchParameters) -> None:
+def validate_search_parameters(params: SearchParameters, sandbox_root: Path) -> None:
     rg_path = shutil.which("rg")
     if rg_path is None:
         raise FileNotFoundError("Ripgrep is not installed or is not on PATH.")
 
-    resolved_directory = resolve_workspace_directory(params.directory)
+    sandbox_root = sandbox_root.resolve(strict=True)
+    resolved_directory = resolve_workspace_directory(params.directory, sandbox_root)
 
-    if not resolved_sandbox_root.is_dir():
-        raise NotADirectoryError(str(resolved_sandbox_root))
+    if not sandbox_root.is_dir():
+        raise NotADirectoryError(str(sandbox_root))
 
-    if not resolved_directory.is_relative_to(resolved_sandbox_root):
+    if not resolved_directory.is_relative_to(sandbox_root):
         raise PermissionError("Search directory is outside the sandbox")
 
     if not resolved_directory.is_dir():
         raise NotADirectoryError(str(resolved_directory))
 
 
-def search_files(params: SearchParameters) -> SearchResponse:
-    validate_search_parameters(params)
-    resolved_directory = resolve_workspace_directory(params.directory)
+@tool
+def search_files(
+    params: SearchParameters, runtime: ToolRuntime[AgentContext]
+) -> SearchResponse:
+    """Search workspace files with literal or regular-expression matching."""
+    sandbox_root = runtime.context.root_path.resolve(strict=True)
+    validate_search_parameters(params, sandbox_root)
+    resolved_directory = resolve_workspace_directory(params.directory, sandbox_root)
 
     rg_path = shutil.which("rg")
     command = []
@@ -156,22 +162,32 @@ def search_files(params: SearchParameters) -> SearchResponse:
         encoding="utf-8",
         timeout=params.timeout,
     )
-    result = parse_search_results(raw_result)
+    result = parse_search_results(raw_result, sandbox_root)
 
     return result
 
 
 if __name__ == "__main__":
-    BASE_DIR = Path(__file__).resolve().parent
-    SEARCH_DIR = BASE_DIR / "search_data"
-    search_arguments = SearchParameters(
-        directory=str(SEARCH_DIR),
-        pattern_str="ERROR",
-        ignore_case=True,
-        extensions=[".log"],
-        before=2,
-        after=2,
-        max_matches_per_file=50,
-    )
-    results = search_files(search_arguments)
-    print(results)
+    from tempfile import TemporaryDirectory
+    from types import SimpleNamespace
+
+    with TemporaryDirectory(prefix="search_files_test_") as temp_dir:
+        sandbox_root = Path(temp_dir).resolve()
+        (sandbox_root / "application.log").write_text(
+            "INFO started\nERROR request failed\nINFO stopped\n",
+            encoding="utf-8",
+        )
+        runtime = SimpleNamespace(
+            context=AgentContext(root_path=sandbox_root)
+        )
+        search_arguments = SearchParameters(
+            directory=".",
+            pattern_str="ERROR",
+            ignore_case=True,
+            extensions=[".log"],
+            before=1,
+            after=1,
+            max_matches_per_file=50,
+        )
+        results = search_files.func(params=search_arguments, runtime=runtime)
+        print(results)
